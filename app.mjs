@@ -353,6 +353,7 @@ app.get("/api/search", async (req, res) => {
       role: text(p.role),
       track: text(p.track),
       approved: !!p.approved,
+      hasCard: !!p.card,
       card: req.role === "organizer" ? p.card || null : null,
       entered: p.entered || null,
       regId: text(p.regId),

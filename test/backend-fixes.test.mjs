@@ -122,6 +122,7 @@ test("volunteer search and card lookup expose no card code or full email", async
   const vol = volunteer.with({ workspace: id });
   const search = await vol.get("/api/search?q=Omar");
   assert.equal(search.status, 200, search.text);
+  assert.equal(search.json.results[0].hasCard, true);
   assert.equal(search.json.results[0].card, null, "volunteer search must not return the card code");
   assert.ok(!search.text.includes(card), "card code must not appear anywhere in volunteer search");
   assert.ok(!search.text.includes("omar.sheikh@example.com"), "full email must not appear");
@@ -254,4 +255,24 @@ test("workspace refresh ignores stale responses after switching events", async (
     /if \(ticket !== refreshTicket \|\| event !== currentEvent\) return;/,
     "refresh must drop responses for a previous workspace",
   );
+});
+
+test("export corrects only the selected duplicate name and email columns", async () => {
+  const { client } = await freshWorkspace("Repeated columns");
+  const csv = toCsv(["Name", "Email", "Name", "Email"], [
+    ["Account", "account@example.com", "Guest", "guest@example.com"],
+  ]);
+  const imported = await client.post("/api/import", {
+    csv, mapping: mapping({ name: 2, email: 3 }),
+  });
+  assert.equal(imported.status, 200, imported.text);
+  const { people } = await workspacePeople(client);
+  const edit = await client.post("/api/people/" + people[0].id, {
+    name: "Corrected", email: "corrected@example.com",
+  });
+  assert.equal(edit.status, 200, edit.text);
+  const exported = await client.get("/api/export.csv");
+  assert.ok(exported.text.includes(
+    '"Account","account@example.com","Corrected","corrected@example.com"',
+  ), exported.text);
 });

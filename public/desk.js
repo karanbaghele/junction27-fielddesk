@@ -655,7 +655,7 @@ function activityDenominator(a) {
   const e = a.eligibility || { type: "all" };
   if (e.type === "entered") return s.entered;
   if (e.type === "track" && data.people)
-    return data.people.filter((p) => p.approved && p.track === e.track).length;
+    return data.people.filter((p) => p.approved && p.track.trim().toLowerCase() === e.track.trim().toLowerCase()).length;
   return s.eligible;
 }
 
@@ -757,7 +757,7 @@ function personLine(p) {
 function statusOf(p) {
   if (!p.approved) return ["Ineligible", "bad"];
   if (p.entered) return ["Entered", "ok"];
-  if (p.card) return ["Assigned", "info"];
+  if (p.hasCard || p.card) return ["Assigned", "info"];
   return ["Unassigned", "warn"];
 }
 function activityOptions() {
@@ -884,7 +884,7 @@ async function fetchTeamProgress() {
       (p) => (p.team || "").toLowerCase() === team.toLowerCase() && p.approved,
     );
     teamInfo = {
-      assigned: members.filter((p) => p.card).length,
+      assigned: members.filter((p) => p.hasCard).length,
       total: members.length,
       capped: (r.results || []).length >= 20,
     };
@@ -1001,7 +1001,7 @@ function scanResult() {
         "Pick the activity above, then this card can be checked for it.",
       );
       if (p) html += '<div class="person-card">' + personLine(p) + "</div>";
-    } else if (!p) {
+    } else if (!p || (!card.card.person && !card.pickup)) {
       html += stateBanner(
         "warn",
         "alert",

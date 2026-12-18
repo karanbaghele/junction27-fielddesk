@@ -213,7 +213,7 @@ export function analyzeImport(csv, mapping, existing = [], options = {}) {
     people.push({
       id,
       origin: "import",
-      source: { id, headers: csv.headers, row, position, imported },
+      source: { id, headers: csv.headers, mapping: map, row, position, imported },
       name: name || prior?.name || email || regId,
       email: email || prior?.email || "",
       team: mappedOr("team", prior?.team),
