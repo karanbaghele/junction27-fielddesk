@@ -27,7 +27,7 @@ const LIVE_COLUMNS = new Map([
   ["team name", (p) => p.team],
   ["team role", (p) => p.role],
   ["role", (p) => p.role],
-  ["track", (p) => p.track || null], // null: legacy record, keep imported cell
+  ["track", (p) => p.track ?? null], // null: legacy record, keep imported cell
   ["participant id", (p) => p.regId],
   ["registration id", (p) => p.regId],
   ["reg id", (p) => p.regId],
@@ -75,12 +75,22 @@ export async function exportRoster(req, res) {
   // Match repeated headings by occurrence, even across imports with different layouts.
   for (const { source } of records) {
     const seen = new Map();
-    const liveSeen = new Set();
-    source.live = source.headers.map((label) => {
-      const key = String(label).trim().toLowerCase();
-      if (!LIVE_COLUMNS.has(key) || liveSeen.has(key)) return null;
-      liveSeen.add(key);
-      return LIVE_COLUMNS.get(key);
+    // A registration file can contain separate account and participant fields
+    // with identical headings. Only update the columns chosen during import.
+    const labels = source.headers.map((label) => label.trim().toLowerCase());
+    const mapped = new Map(
+      Object.entries(source.mapping || {}).map(([field, index]) => [index, field]),
+    );
+    source.live = labels.map((label, index) => {
+      if (!source.mapping) {
+        // Older imports lack a mapping. Preserve both values if ambiguous.
+        if (labels.indexOf(label) !== labels.lastIndexOf(label)) return null;
+        return LIVE_COLUMNS.get(label);
+      }
+      const field = mapped.get(index);
+      if (!field) return null;
+      if (field === "status" && label === "eligible") return LIVE_COLUMNS.get("eligible");
+      return LIVE_COLUMNS.get(field.toLowerCase());
     });
     source.indices = source.headers.map((label) => {
       const ordinal = seen.get(label) ?? 0;
@@ -136,11 +146,9 @@ export async function exportRoster(req, res) {
       const liveValue = live ? live(person) : null;
       cells[index] = live && liveValue != null ? liveValue : source.row[i];
     });
-    if (trackColumn >= 0)
-      // Current track wins; keep the imported cell for legacy records whose
-      // track was never stored on the person.
-      cells[trackColumn] = person.track || cells[trackColumn] || "";
-    else cells.push(person.track || "");
+    if (trackColumn < 0) cells.push(person.track || "");
+    else if (!source.indices.includes(trackColumn))
+      cells[trackColumn] = person.track || "";
     cells.push(
       person.card ? "Yes" : "No",
       person.card,
