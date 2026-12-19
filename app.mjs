@@ -238,7 +238,7 @@ installWorkspaces(app, organizer);
 const text = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));
 const personView = (p) => {
   if (!p) return p;
-  const { origin, ...rest } = p; // internal import/manual marker
+  const { origin, rosterUpdatedAt, ...rest } = p; // internal import/manual marker
   return {
     ...rest,
     name: text(p.name),
@@ -280,20 +280,17 @@ const maskEmail = (email) => {
 
 app.get("/api/workspace", async (req, res) => {
   const isOrganizer = req.role === "organizer";
-  const [people, batches, activities, pickups, cards] = await Promise.all([
-    req.db.list("people"),
+  // Volunteer dashboards need only totals, even on a cold server.
+  const totalsOnly = !isOrganizer && req.db.rosterCounts;
+  const [people, batches, activities, voidCards, totals] = await Promise.all([
+    totalsOnly ? [] : req.db.list("people"),
     isOrganizer ? req.db.list("batches") : [],
     req.db.list("activities"),
-    req.db.list("pickups"),
-    isOrganizer ? req.db.list("cards") : [],
+    isOrganizer ? req.db.list("cards", { field: "void", value: true }) : [],
+    totalsOnly ? req.db.rosterCounts() : null,
   ]);
-  const counts = new Map();
-  for (const card of cards) {
-    const entry = counts.get(card.batch) || { assignedCount: 0, voidCount: 0 };
-    if (card.person) entry.assignedCount++;
-    if (card.void) entry.voidCount++;
-    counts.set(card.batch, entry);
-  }
+  const assigned = new Set(people.map((p) => p.card).filter(Boolean));
+  const voided = new Set(voidCards.map((card) => card.id));
   res.json({
     // Volunteers never receive the roster or batch codes; they search.
     people:
@@ -303,8 +300,8 @@ app.get("/api/workspace", async (req, res) => {
     batches: isOrganizer
       ? batches.map(({ codes, ...summary }) => ({
           ...summary,
-          assignedCount: counts.get(summary.id)?.assignedCount || 0,
-          voidCount: counts.get(summary.id)?.voidCount || 0,
+          assignedCount: (codes || []).filter((id) => assigned.has(id)).length,
+          voidCount: (codes || []).filter((id) => voided.has(id)).length,
         }))
       : [],
     activities: activities
@@ -312,11 +309,13 @@ app.get("/api/workspace", async (req, res) => {
       .sort((a, b) => (a.created || 0) - (b.created || 0)),
     role: req.role,
     summary: {
-      total: people.length,
-      eligible: people.filter((p) => p.approved).length,
-      assigned: people.filter((p) => p.card).length,
-      entered: people.filter((p) => p.entered).length,
-      pickups: pickups.length,
+      ...(totals ?? {
+        total: people.length,
+        eligible: people.filter((p) => p.approved).length,
+        assigned: people.filter((p) => p.card).length,
+        entered: people.filter((p) => p.entered).length,
+      }),
+      pickups: activities.reduce((sum, activity) => sum + (activity.count || 0), 0),
     },
     eventName: req.eventName,
   });
@@ -324,6 +323,7 @@ app.get("/api/workspace", async (req, res) => {
 
 app.get("/api/search", async (req, res) => {
   const q = text(req.query.q).trim().toLowerCase();
+  const team = text(req.query.team).trim().toLowerCase();
   const unassigned = ["1", "true"].includes(text(req.query.unassigned));
   const parsed = Number.parseInt(text(req.query.limit), 10);
   const limit = Number.isInteger(parsed)
@@ -331,6 +331,7 @@ app.get("/api/search", async (req, res) => {
     : 20;
   const people = await req.db.list("people");
   const results = people
+    .filter((p) => !team || text(p.team).trim().toLowerCase() === team)
     .filter((p) => !unassigned || !p.card)
     .filter(
       (p) =>
@@ -369,10 +370,9 @@ function csv(req) {
   }
 }
 async function analyzeWithOrigin(req, parsed) {
-  const [existing, rosterRows] = await Promise.all([
-    req.db.list("people"),
-    req.db.list("rosterRows"),
-  ]);
+  const existing = await req.db.list("people");
+  const rosterRows = existing.some((p) => !p.origin)
+    ? await req.db.list("rosterRows") : [];
   return analyzeImport(parsed, req.body?.mapping, existing, {
     importedIds: rosterRows.map((row) => row.id),
   });
@@ -952,15 +952,16 @@ app.post("/api/people/:id", organizer, async (req, res) => {
 });
 
 app.get("/api/audit", organizer, async (req, res) => {
-  const [workspaceEntries, globalEntries] = await Promise.all([
-    req.db.list("audit"),
-    req.rawDb.list("eventAudit"),
-  ]);
   const type = text(req.query.type).trim();
   const parsed = Number.parseInt(text(req.query.limit), 10);
   const limit = Number.isInteger(parsed)
     ? Math.min(200, Math.max(0, parsed))
     : 200;
+  if (!limit) return res.json({ entries: [] });
+  const [workspaceEntries, globalEntries] = await Promise.all([
+    type ? req.db.list("audit", { field: "type", value: type }) : req.db.recent("audit", limit),
+    type ? req.rawDb.list("eventAudit", { field: "type", value: type }) : req.rawDb.recent("eventAudit", limit),
+  ]);
   const entries = sortAudit([...workspaceEntries, ...globalEntries])
     .filter((entry) => !type || entry.type === type)
     .slice(0, limit)
@@ -982,6 +983,13 @@ app.get("/api/audit", organizer, async (req, res) => {
 app.use("/api", (req, res) => res.status(404).json({ error: "Not found." }));
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
+  if (err.code === 8 && /quota exceeded/i.test(err.message)) {
+    console.error("[fielddesk] Firestore quota exceeded");
+    return res.status(503).json({
+      code: "FIRESTORE_QUOTA",
+      error: "Firestore has reached its usage limit. Workspace access will resume when quota is available. Contact the organizer before trying again.",
+    });
+  }
   const status =
     err.status ||
     (err.type === "entity.parse.failed"

@@ -172,7 +172,7 @@ const nav = {
   stations: ["Activities", "station", "Activity"],
   cards: ["ID cards", "cards", "Cards"],
   audit: ["Audit", "audit", "Audit"],
-  events: ["Events", "route", "Events"],
+  events: ["Workspaces", "route", "Workspaces"],
 };
 let role = null,
   data = { people: null, batches: [], activities: [], summary: null, eventName: "" },
@@ -314,7 +314,7 @@ async function api(path, body) {
             : "Something went wrong (error " +
               r.status +
               "). Try again; if it keeps happening, tell an organizer.");
-    throw Object.assign(new Error(human), { status: r.status });
+    throw Object.assign(new Error(human), { status: r.status, code: result?.code });
   }
   if (result === null)
     throw Object.assign(
@@ -411,10 +411,10 @@ async function enterApp(target = "") {
     await loadEvents();
     if (currentEvent) await refresh(true);
   } catch (e) {
-    errorScreen(e.message, "retry-enter");
+    errorScreen(e.message, "retry-enter", e.code);
     return;
   }
-  go(enterTarget || (currentEvent ? "overview" : "events"));
+  go(enterTarget || (currentEvent ? "overview" : "events"), false);
 }
 // ---------- auth screens ----------
 function loadingScreen() {
@@ -426,16 +426,18 @@ function loadingScreen() {
     skeleton(2) +
     "</section></main>";
 }
-function errorScreen(message, retryAct) {
+function errorScreen(message, retryAct, code) {
+  const quota = code === "FIRESTORE_QUOTA";
   stopCamera();
   $("#app").innerHTML =
     '<main class="auth"><section class="auth-card error-card">' +
     brand +
-    '<h1 class="auth-title">Connection problem.</h1>' +
+    '<h1 class="auth-title">' + (quota ? "Usage limit reached" : "Connection problem") + '</h1>' +
     '<p class="lede" role="alert">' +
     esc(message) +
     '</p><div class="auth-actions">' +
     btn(icon("refresh") + "Try again", retryAct, "primary big") +
+    (role && events.length && !quota ? btn("Workspaces", "go-events", "ghost big") : "") +
     (role ? btn(icon("exit") + "Sign out", "logout", "ghost big") : "") +
     "</div></section></main>";
 }
@@ -878,7 +880,7 @@ async function fetchTeamProgress() {
   }
   try {
     const r = await api(
-      "search?q=" + encodeURIComponent(team) + "&limit=20",
+      "search?team=" + encodeURIComponent(team) + "&limit=20",
     );
     const members = (r.results || []).filter(
       (p) => (p.team || "").toLowerCase() === team.toLowerCase() && p.approved,
@@ -1159,7 +1161,7 @@ async function loadCandidates() {
   const q = candQuery;
   try {
     const r = await api(
-      "search?unassigned=1&limit=20&q=" + encodeURIComponent(q),
+      "search?unassigned=1&limit=20&" + (team && q === team ? "team=" : "q=") + encodeURIComponent(q),
     );
     if (ticket !== searchTicket || view !== "scan") return;
     candResults = (r.results || []).filter(
@@ -2046,7 +2048,7 @@ function eventPage() {
         btn("Cancel", "cancel-delete", "ghost") +
         "</div></form>"
       : "");
-  return head("Events", "Choose the event you are working on.") + list + create;
+  return head("Workspaces", "Choose the event you are working on.") + list + create;
 }
 
 // ---------- render / navigation ----------
@@ -2063,7 +2065,7 @@ function render() {
   stopCamera();
   shell(VIEWS[view]());
 }
-function go(key) {
+function go(key, refreshView = true) {
   const ticket = ++navTicket;
   scanVersion++;
   view = key;
@@ -2076,8 +2078,8 @@ function go(key) {
   if (key === "audit") loadAudit();
   if (key === "people" && role !== "organizer" && volResults === null)
     loadVolSearch();
-  if (key !== "events" && currentEvent) {
-    refresh()
+  if (refreshView && key !== "events" && key !== "audit" && currentEvent) {
+    refresh(key === "people")
       .then(() => {
         if (ticket !== navTicket || view !== key || card || stream) return;
         const active = document.activeElement;
@@ -2397,7 +2399,7 @@ document.addEventListener("click", async (e) => {
         try {
           await loadEvents();
         } catch (err) {
-          errorScreen(err.message, "retry-enter");
+          errorScreen(err.message, "retry-enter", err.code);
           enterTarget = "events";
           return;
         }
@@ -2481,7 +2483,6 @@ document.addEventListener("click", async (e) => {
           (team ? "Next: assign the rest of " + team + ", or scan any fresh card." : "Scan the next card when ready."),
       };
       render();
-      syncSummary();
     } else if (act === "confirm-entry") {
       const ticket = ++scanVersion;
       const scanned = card;
@@ -2497,7 +2498,6 @@ document.addEventListener("click", async (e) => {
         detail: "Entry confirmed · " + date(result.entered) + ".",
       };
       render();
-      syncSummary();
     } else if (act === "confirm-pickup") {
       const ticket = ++scanVersion;
       const scanned = card;
@@ -2519,7 +2519,6 @@ document.addEventListener("click", async (e) => {
           : "Collected · " + date(result.time) + ".",
       };
       render();
-      syncSummary();
     } else if (act === "recover-cancel") {
       confirmRecovery = "";
       render();

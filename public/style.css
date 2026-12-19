@@ -163,7 +163,14 @@ input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; min-hei
   background: var(--panel); border: 1px solid var(--line); border-radius: 22px;
   padding: 30px; box-shadow: 0 24px 50px rgba(0, 0, 0, 0.32);
 }
-.auth:not(.auth-login) .auth-card { width: 100%; max-width: 520px; }
+.auth:not(.auth-login) { grid-template-columns: minmax(0, 1fr); }
+.auth:not(.auth-login) .auth-card { width: 100%; max-width: 520px; min-width: 0; }
+.auth:not(.auth-login) .auth-title {
+  font-size: clamp(24px, 8vw, 42px);
+  overflow-wrap: anywhere;
+  line-height: 1.1;
+}
+.error-card .brand, .loading-card .brand { flex-wrap: wrap; }
 .auth-card label { margin-top: 0; }
 .auth-card .primary { width: 100%; margin-top: 18px; }
 .auth-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }

@@ -148,7 +148,9 @@ export function installWorkspaces(app, organizer) {
     req.rawDb = db;
     req.db = {
       get: (g, key) => db.get(bucket(id, g), key),
-      list: (g) => db.list(bucket(id, g)),
+      rosterCounts: db.rosterCounts && (() => db.rosterCounts(bucket(id, "people"))),
+      recent: (g, limit) => db.recent(bucket(id, g), limit),
+      list: (g, filter) => db.list(bucket(id, g), filter),
       delete: (g, key) => db.delete(bucket(id, g), key),
       transaction: (fn) =>
         db.transaction(async (tx) => {

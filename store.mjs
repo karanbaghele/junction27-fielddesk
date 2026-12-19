@@ -1,7 +1,35 @@
 import { ExternalAccountClient } from "google-auth-library";
 import { getVercelOidcToken } from "@vercel/oidc";
-import { Firestore } from "@google-cloud/firestore";
+import { Firestore, FieldValue } from "@google-cloud/firestore";
 import { mkdirSync } from "node:fs";
+
+// People are updated in place. A workspace deletion clears the whole group.
+// Start each warm instance with a full snapshot, then read only changed people.
+export function rosterReader(db) {
+  const snapshots = new Map();
+  return async function read(group) {
+    const previous = snapshots.get(group);
+    const collection = db.collection(group);
+    const query = previous
+      ? collection.where("rosterUpdatedAt", ">=", previous.time)
+      : collection;
+    const snapshot = await query.get();
+    const people = new Map(previous?.people);
+    for (const doc of snapshot.docs) {
+      const { rosterUpdatedAt, ...person } = doc.data();
+      people.set(doc.id, person);
+    }
+    // A slower request should never replace a newer snapshot.
+    if (snapshots.get(group) === previous) {
+      snapshots.delete(group);
+      if (snapshots.size >= 6) snapshots.delete(snapshots.keys().next().value);
+      snapshots.set(group, { time: snapshot.readTime, people });
+    }
+    return Array.from(people.values());
+  };
+}
+
+const isRoster = (group) => group === "people" || group.endsWith("_people");
 
 export async function openStore() {
   if (process.env.FIREBASE_PROJECT_ID) {
@@ -21,6 +49,7 @@ export async function openStore() {
           }
         : {}),
     });
+    const readRoster = rosterReader(db);
     const ref = (group, id) => db.collection(group).doc(id);
     return {
       clear: async (group) => {
@@ -32,8 +61,27 @@ export async function openStore() {
           await batch.commit();
         }
       },
-      list: async (group) =>
-        (await db.collection(group).get()).docs.map((doc) => doc.data()),
+      rosterCounts: async (group) => {
+        const people = db.collection(group);
+        const count = async (query) => (await query.count().get()).data().count;
+        const [total, eligible, assigned, entered] = await Promise.all([
+          count(people),
+          count(people.where("approved", "==", true)),
+          count(people.where("card", ">", "")),
+          count(people.where("entered", ">", 0)),
+        ]);
+        return { total, eligible, assigned, entered };
+      },
+      recent: async (group, limit) => {
+        const snapshot = await db.collection(group).orderBy("time", "desc").limit(limit).get();
+        return snapshot.docs.map((doc) => doc.data());
+      },
+      list: async (group, filter) => {
+        if (isRoster(group) && !filter) return readRoster(group);
+        const collection = db.collection(group);
+        const query = filter ? collection.where(filter.field, "==", filter.value) : collection;
+        return (await query.get()).docs.map((doc) => doc.data());
+      },
       get: async (group, id) => (await ref(group, id).get()).data(),
       delete: async (group, id) => {
         await ref(group, id).delete();
@@ -43,7 +91,9 @@ export async function openStore() {
           fn({
             get: async (group, id) => (await tx.get(ref(group, id))).data(),
             set: (group, id, value) =>
-              tx.set(ref(group, id), value, { merge: true }),
+              tx.set(ref(group, id), isRoster(group)
+                ? { ...value, rosterUpdatedAt: FieldValue.serverTimestamp() }
+                : value, { merge: true }),
             create: (group, id, value) => tx.create(ref(group, id), value),
             delete: (group, id) => tx.delete(ref(group, id)),
           }),
@@ -77,12 +127,17 @@ export async function openStore() {
       queue.then(() => db.prepare("DELETE FROM docs WHERE bucket=?").run(g)),
     get: (g, id) => queue.then(() => get(g, id)),
     delete: (g, id) => queue.then(() => remove.run(g, id)),
-    list: (g) =>
+    recent: (g, limit) => queue.then(() =>
+      db.prepare("SELECT body FROM docs WHERE bucket=? ORDER BY json_extract(body, '$.time') DESC, id DESC LIMIT ?")
+        .all(g, limit).map((row) => JSON.parse(row.body))
+    ),
+    list: (g, filter) =>
       queue.then(() =>
         db
           .prepare("SELECT body FROM docs WHERE bucket=?")
           .all(g)
-          .map((row) => JSON.parse(row.body)),
+          .map((row) => JSON.parse(row.body))
+          .filter((row) => !filter || row[filter.field] === filter.value),
       ),
     transaction(fn) {
       const job = queue.then(async () => {
